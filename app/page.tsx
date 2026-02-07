@@ -1,65 +1,214 @@
-import Image from "next/image";
+"use client";
+
+import { supabase } from "@/lib/supabase";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { NoteItem, STORAGE_LIMIT_MB } from "@/lib/types";
+
+import StarBackground from "./components/StarBackground";
+import ThaiClock from "./components/ThaiClock";
+import Calendar from "./components/Calendar";
+import SummaryCards from "./components/SummaryCards";
+import NoteInput from "./components/NoteInput";
+import NoteCard from "./components/NoteCard";
+import StorageBar from "./components/StorageBar";
+
+function getTodayThai() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Bangkok" });
+}
+
+function getNowThai() {
+  const now = new Date();
+  const date = now.toLocaleDateString("en-CA", { timeZone: "Asia/Bangkok" });
+  const time = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${date} ${time}`;
+}
 
 export default function Home() {
+  const [note, setNote] = useState("");
+  const [deadline, setDeadline] = useState("");
+  const [allNotes, setAllNotes] = useState<NoteItem[]>([]);
+  const [deleteConfirm, setDeleteConfirm] = useState<number | null>(null);
+  const [selectedDate, setSelectedDate] = useState(getTodayThai());
+
+  // Fetch all notes
+  const fetchNotes = useCallback(async () => {
+    const { data, error } = await supabase
+      .from("ToDoList")
+      .select("*")
+      .order("id", { ascending: false });
+    if (error) console.error("Error fetching:", error);
+    else if (data) setAllNotes(data);
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+    const load = async () => {
+      const { data, error } = await supabase
+        .from("ToDoList")
+        .select("*")
+        .order("id", { ascending: false });
+      if (!ignore) {
+        if (error) console.error("Error fetching:", error);
+        else if (data) setAllNotes(data);
+      }
+    };
+    load();
+    return () => { ignore = true; };
+  }, []);
+
+  // Derived state
+  const datesWithNotes = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of allNotes) {
+      if (n.Note_Date) set.add(n.Note_Date);
+    }
+    return set;
+  }, [allNotes]);
+
+  const datesWithDeadlines = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of allNotes) {
+      if (n.Deadline && !n.Is_Completed) set.add(n.Deadline);
+    }
+    return set;
+  }, [allNotes]);
+
+  const filteredNotes = useMemo(() => {
+    const anyHaveDate = allNotes.some((n) => n.Note_Date != null);
+    if (!anyHaveDate) return allNotes;
+    return allNotes.filter((n) => n.Note_Date === selectedDate);
+  }, [allNotes, selectedDate]);
+
+  const usedBytes = useMemo(() => {
+    return new Blob([JSON.stringify(allNotes)]).size;
+  }, [allNotes]);
+
+  const storageFull = usedBytes >= STORAGE_LIMIT_MB * 1024 * 1024;
+
+  // CRUD
+  const addNote = async () => {
+    if (!note.trim() || storageFull) return;
+    const row: Record<string, unknown> = {
+      Task: note,
+      Is_Completed: false,
+      Note_Date: selectedDate,
+      Created_At: getNowThai(),
+    };
+    if (deadline) row.Deadline = deadline;
+
+    let res = await supabase.from("ToDoList").insert([row]);
+    if (res.error) {
+      // Fallback: columns may not exist yet
+      res = await supabase
+        .from("ToDoList")
+        .insert([{ Task: note, Is_Completed: false }]);
+    }
+    if (!res.error) {
+      setNote("");
+      setDeadline("");
+      fetchNotes();
+    } else {
+      console.error("Error adding note:", res.error);
+    }
+  };
+
+  const toggleNote = async (id: number, current: boolean) => {
+    const { error } = await supabase
+      .from("ToDoList")
+      .update({ Is_Completed: !current })
+      .eq("id", id);
+    if (!error) fetchNotes();
+  };
+
+  const editNote = async (id: number, newText: string) => {
+    const { error } = await supabase
+      .from("ToDoList")
+      .update({ Task: newText })
+      .eq("id", id);
+    if (!error) fetchNotes();
+    else console.error("Error editing note:", error);
+  };
+
+  const setNoteDeadline = async (id: number, dl: string | null) => {
+    const { error } = await supabase
+      .from("ToDoList")
+      .update({ Deadline: dl })
+      .eq("id", id);
+    if (!error) fetchNotes();
+    else console.error("Error setting deadline:", error);
+  };
+
+  const deleteNote = async (id: number) => {
+    const { error } = await supabase
+      .from("ToDoList")
+      .delete()
+      .eq("id", id);
+    if (!error) {
+      setDeleteConfirm(null);
+      fetchNotes();
+    }
+  };
+
+  const totalNotes = filteredNotes.length;
+  const doneNotes = filteredNotes.filter((n) => n.Is_Completed).length;
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <div className="anime-bg">
+      <StarBackground />
+
+      <div className="anime-container">
+        {/* Header */}
+        <div className="text-center mb-6 pt-4">
+          <h1 className="anime-title">✦ My Notes ✦</h1>
+          <p className="text-purple-300/80 text-sm mt-1 italic">จดไว้ก่อน เดี๋ยวลืม ~</p>
+        </div>
+
+        <ThaiClock />
+        <StorageBar usedBytes={usedBytes} />
+        <Calendar
+          selectedDate={selectedDate}
+          onSelectDate={setSelectedDate}
+          datesWithNotes={datesWithNotes}
+          datesWithDeadlines={datesWithDeadlines}
+          allNotes={allNotes}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+        <SummaryCards total={totalNotes} done={doneNotes} pending={totalNotes - doneNotes} />
+        <NoteInput
+          value={note}
+          onChange={setNote}
+          onAdd={addNote}
+          selectedDate={selectedDate}
+          deadline={deadline}
+          onDeadlineChange={setDeadline}
+          disabled={storageFull}
+        />
+
+        {/* Notes List */}
+        <div className="space-y-3">
+          {filteredNotes.length === 0 && (
+            <div className="empty-state">
+              <div className="empty-icon">📝</div>
+              <div className="empty-title">วันนี้ยังไม่มีโน้ตเลย</div>
+              <div className="empty-subtitle">เลือกวันจากปฏิทิน หรือเขียนโน้ตใหม่สิ!</div>
+            </div>
+          )}
+
+          {filteredNotes.map((item) => (
+            <NoteCard
+              key={item.id}
+              item={item}
+              deleteConfirm={deleteConfirm}
+              onToggle={toggleNote}
+              onDelete={deleteNote}
+              onConfirmDelete={setDeleteConfirm}
+              onEdit={editNote}
+              onSetDeadline={setNoteDeadline}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+          ))}
         </div>
-      </main>
+
+        <div className="anime-footer">✦ จดทุกอย่าง ก่อนจะลืม ✦</div>
+      </div>
     </div>
   );
 }
